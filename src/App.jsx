@@ -21,7 +21,7 @@ function App() {
      <GuideDrone
         url="/models/cyklo/cyklon_v5.glb"
         logNodes
-        scale={3}
+        scale={5}
         speed={14}
         idleCenter={[0, 4, 12]}
         modelYaw={0}
