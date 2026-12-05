@@ -438,14 +438,6 @@ function GuideDrone({
     }
   }, [drone, scale])
 
-  useEffect(() => {
-    if (!logNodes) return
-    drone.traverse((child) => {
-      if (!child.isMesh) return
-      console.log('Mesh:', child.name)
-      console.log('Material:', child.material)
-    })
-  }, [drone, logNodes])
 
   // Make the Reactor material glow.
   // scene.clone() shares materials with the cached GLTF, so clone them first.
@@ -615,7 +607,7 @@ function GuideDrone({
     // and the camera glides into Drone POV. Scroll out in POV to glide back.
     const onWheel = (event) => {
       if (menuOpenRef.current) return
-      if (logNodes) console.log('wheel', event.deltaY, event.target)
+      // if (logNodes) console.log('wheel', event.deltaY, event.target)
       event.preventDefault()
       markActive()
 
