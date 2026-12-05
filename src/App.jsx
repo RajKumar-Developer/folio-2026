@@ -1,7 +1,7 @@
 import { Canvas } from '@react-three/fiber'
 import { OrbitControls, Environment } from '@react-three/drei'
 import { EffectComposer, Bloom } from '@react-three/postprocessing'
-
+import Globe from './components/Globe'
 import World from './scenes/World'
 import GuideDrone from './components/GuideDrone/GuideDrone'
 
@@ -26,7 +26,9 @@ function App() {
         idleCenter={[0, 4, 12]}
         modelYaw={0}
       />
-
+      <Globe
+        radius={2}
+      />
       <OrbitControls
         makeDefault
         enableDamping

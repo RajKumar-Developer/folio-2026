@@ -1,6 +1,4 @@
 import { useGLTF } from '@react-three/drei'
-
-import ReactorLight from './Reactor/ReactorLight'
 import ReactorChamber from './Reactor/ReactorChamber'
 import AddCharacter from './character/addCharacter'
 function Reactor() {
@@ -11,7 +9,6 @@ function Reactor() {
       position={[0, 0, 0]}
     >
       <primitive object={scene}/>
-      {/* <ReactorLight /> */}
       <ReactorChamber />
       <AddCharacter/>
     </group>

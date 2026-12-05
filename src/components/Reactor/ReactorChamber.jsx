@@ -18,7 +18,7 @@ const CONFIG = {
   ringThickness: 0.025, // thin frame rings
 }
 
-const vertexShader = /* glsl */ `
+const vertexShader =`
   varying vec3 vNormalV;
   varying vec3 vViewDir;
 
@@ -30,7 +30,7 @@ const vertexShader = /* glsl */ `
   }
 `
 
-const fragmentShader = /* glsl */ `
+const fragmentShader =`
   uniform float uBaseAlpha, uFresnelPower, uFresnelStrength;
   uniform vec3 uGlow, uDeep;
 

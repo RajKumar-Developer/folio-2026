@@ -1,6 +1,7 @@
-import { Html, useGLTF } from '@react-three/drei'
+import { useGLTF } from '@react-three/drei'
 import { useFrame, useThree } from '@react-three/fiber'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { createRoot } from 'react-dom/client'
 import * as THREE from 'three'
 
 const IDLE_SECONDS = 10
@@ -16,6 +17,7 @@ const CAM = {
   minDistance: 6,      // lowered so the mouse wheel can get close, POV-like
   maxDistance: 60,
   wheelStep: 0.03,     // chase distance change per wheel unit
+  povSwitchScroll: 150, // extra scroll (wheel units) at min distance to switch to POV
   zoomOut: 10,
   followEase: 6,
   lookHeight: 1,
@@ -30,7 +32,6 @@ const POV = {
   maxPitch: 1.1,   // how far you can look up/down (radians)
   minFov: 60,
   maxFov: 110,
-  wheelStep: 0.05, // FOV change per wheel unit
 }
 
 const DEFAULTS = {
@@ -201,7 +202,7 @@ const KEYBINDS = [
   ]],
   ['Camera', [
     [['Drag'], 'Look around (left mouse, both views)'],
-    [['Wheel'], 'Zoom: chase distance / POV field of view'],
+    [['Wheel'], 'Zoom chase distance; keep scrolling in for Drone POV, out to return'],
     [['Q', 'E'], 'Turn the camera'],
     [['V'], 'Switch Chase / Drone POV'],
   ]],
@@ -270,7 +271,7 @@ function ControlCenter({ open, settings, update, onClose, onReset }) {
                       >
                         <IconChase />
                         <b>CHASE VIEW</b>
-                        <span>Third-person camera behind the drone. Drag to look around, wheel to zoom.</span>
+                        <span>Third-person camera behind the drone. Drag to look around. Scroll in all the way to enter the drone.</span>
                       </button>
                       <button
                         className={`gd-card ${isPov ? 'on' : ''}`}
@@ -294,7 +295,7 @@ function ControlCenter({ open, settings, update, onClose, onReset }) {
                     />
                     <Slider
                       label="POV field of view"
-                      hint="Drone POV · mouse wheel"
+                      hint="Drone POV only"
                       value={settings.povFov}
                       min={POV.minFov}
                       max={POV.maxFov}
@@ -363,6 +364,10 @@ function GuideDrone({
   speed = 28,
   idleCenter = [0, 4, 12],
   modelYaw = 0, // set to Math.PI if the drone flies backwards
+  reactorMaterial = 'Reactor', // material name in the GLB to make glow
+  reactorColor = '#00dcff',    // glow colour
+  reactorIntensity = 2.5,      // glow strength
+  reactorPulse = 0.25,         // 0 = steady glow, higher = stronger pulsing
 }) {
   const { scene } = useGLTF(url)
   const { camera, gl } = useThree()
@@ -415,6 +420,10 @@ function GuideDrone({
   const movementV = useRef(new THREE.Vector3())
 
   const drone = useMemo(() => scene.clone(true), [scene])
+  const reactorMats = useRef([])
+  const wheelAccum = useRef(0)
+  const uiRoot = useRef(null)
+  const lastWheelAt = useRef(0)
 
   // Where the lens is, measured from the model so POV lines up automatically.
   const lens = useMemo(() => {
@@ -437,6 +446,79 @@ function GuideDrone({
       console.log('Material:', child.material)
     })
   }, [drone, logNodes])
+
+  // Make the Reactor material glow.
+  // scene.clone() shares materials with the cached GLTF, so clone them first.
+  useEffect(() => {
+    const wanted = reactorMaterial.toLowerCase()
+    const found = []
+
+    drone.traverse((child) => {
+      if (!child.isMesh) return
+      const isArray = Array.isArray(child.material)
+      const list = isArray ? child.material : [child.material]
+
+      const next = list.map((mat) => {
+        if (!mat || (mat.name || '').toLowerCase() !== wanted) return mat
+
+        const m = mat.clone()
+        if ('emissive' in m) {
+          // With an emissive map the map supplies the colour, so keep it white.
+          m.emissive.set(m.emissiveMap ? '#ffffff' : reactorColor)
+          m.emissiveIntensity = reactorIntensity
+        } else {
+          // Basic materials have no emissive channel, so tint the colour instead.
+          m.color.set(reactorColor)
+        }
+        m.toneMapped = false // keep the glow from being dulled by tone mapping
+        m.needsUpdate = true
+        found.push(m)
+        return m
+      })
+
+      child.material = isArray ? next : next[0]
+    })
+
+    reactorMats.current = found
+
+    if (logNodes && found.length === 0) {
+      console.warn(`No material named "${reactorMaterial}" found on the drone.`)
+    }
+  }, [drone, reactorMaterial, reactorColor, reactorIntensity, logNodes])
+
+  // The HUD and Control Center live in their own plain DOM layer, not in drei's <Html>.
+  // <Html fullscreen> sizes itself from a canvas measurement that can go stale
+  // (scrollbar, devtools, layout shifts), which pushed the UI off-screen until a resize.
+  // A fixed full-viewport layer has no measurement to go stale.
+  useEffect(() => {
+    const el = document.createElement('div')
+    el.style.cssText =
+      'position:fixed;inset:0;pointer-events:none;z-index:50;overflow:hidden;'
+    document.body.appendChild(el)
+    const root = createRoot(el)
+    uiRoot.current = root
+
+    return () => {
+      uiRoot.current = null
+      // Unmount after React's current pass finishes, to avoid a dev warning.
+      setTimeout(() => {
+        root.unmount()
+        el.remove()
+      }, 0)
+    }
+  }, [])
+
+  useEffect(() => {
+    uiRoot.current?.render(
+      <ControlCenter
+        open={menuOpen}
+        settings={settings}
+        update={update}
+        onClose={() => setMenuOpen(false)}
+        onReset={() => setSettings(DEFAULTS)}
+      />
+    )
+  }, [menuOpen, settings, update])
 
   const markActive = useCallback(() => {
     needsClockSync.current = true
@@ -528,9 +610,12 @@ function GuideDrone({
       }
     }
 
-    // Mouse wheel: chase distance (chase view) / field of view (POV)
+    // Mouse wheel: one continuous zoom.
+    // Scroll in -> chase distance shrinks -> at the minimum, keep scrolling in
+    // and the camera glides into Drone POV. Scroll out in POV to glide back.
     const onWheel = (event) => {
       if (menuOpenRef.current) return
+      if (logNodes) console.log('wheel', event.deltaY, event.target)
       event.preventDefault()
       markActive()
 
@@ -538,25 +623,45 @@ function GuideDrone({
       const raw = event.deltaMode === 1 ? event.deltaY * 33 : event.deltaY
       const d = THREE.MathUtils.clamp(raw, -120, 120)
 
-      setSettings((s) =>
-        s.mode === 'pov'
-          ? {
-              ...s,
-              povFov: THREE.MathUtils.clamp(
-                s.povFov + d * POV.wheelStep,
-                POV.minFov,
-                POV.maxFov
-              ),
-            }
-          : {
-              ...s,
-              distance: THREE.MathUtils.clamp(
-                s.distance + d * CAM.wheelStep,
-                CAM.minDistance,
-                CAM.maxDistance
-              ),
-            }
-      )
+      // Forget half-finished "push through" scrolls after a short pause.
+      const t = performance.now()
+      if (t - lastWheelAt.current > 400) wheelAccum.current = 0
+      lastWheelAt.current = t
+
+      const s = settingsRef.current
+
+      if (s.mode === 'chase') {
+        const atMin = s.distance <= CAM.minDistance + 0.01
+        if (atMin && d < 0) {
+          // Already as close as chase gets: build up scroll, then switch.
+          wheelAccum.current += -d
+          if (wheelAccum.current >= CAM.povSwitchScroll) {
+            wheelAccum.current = 0
+            setSettings((p) => ({ ...p, mode: 'pov' }))
+          }
+        } else {
+          wheelAccum.current = 0
+          setSettings((p) => ({
+            ...p,
+            distance: THREE.MathUtils.clamp(
+              p.distance + d * CAM.wheelStep,
+              CAM.minDistance,
+              CAM.maxDistance
+            ),
+          }))
+        }
+      } else {
+        // POV: scrolling out returns to chase view at its closest distance.
+        if (d > 0) {
+          wheelAccum.current += d
+          if (wheelAccum.current >= CAM.povSwitchScroll) {
+            wheelAccum.current = 0
+            setSettings((p) => ({ ...p, mode: 'chase', distance: CAM.minDistance }))
+          }
+        } else {
+          wheelAccum.current = 0
+        }
+      }
     }
 
     window.addEventListener('keydown', onKeyDown)
@@ -564,8 +669,9 @@ function GuideDrone({
     window.addEventListener('blur', onBlur)
     window.addEventListener('pointerdown', markActive)
     window.addEventListener('pointermove', onPointerMove)
+    // On window + capture phase, so overlays or other scroll handlers can't block it.
     // Non-passive so preventDefault stops the page from scrolling.
-    canvas.addEventListener('wheel', onWheel, { passive: false })
+    window.addEventListener('wheel', onWheel, { passive: false, capture: true })
 
     return () => {
       window.removeEventListener('keydown', onKeyDown)
@@ -573,9 +679,9 @@ function GuideDrone({
       window.removeEventListener('blur', onBlur)
       window.removeEventListener('pointerdown', markActive)
       window.removeEventListener('pointermove', onPointerMove)
-      canvas.removeEventListener('wheel', onWheel)
+      window.removeEventListener('wheel', onWheel, { capture: true })
     }
-  }, [gl, resetDrone, markActive])
+  }, [gl, resetDrone, markActive, logNodes])
 
   useFrame((state, delta) => {
     const group = droneRef.current
@@ -670,6 +776,12 @@ function GuideDrone({
       bobRef.current.position.y = Math.sin(now * 2) * 0.03
     }
 
+    // Reactor glow pulse
+    const pulse = 1 + Math.sin(now * 3) * reactorPulse
+    for (const m of reactorMats.current) {
+      if ('emissive' in m) m.emissiveIntensity = reactorIntensity * pulse
+    }
+
     // ---- Chase camera ----
     target.current.lerp(group.position, 1 - Math.exp(-CAM.followEase * dt))
 
@@ -755,15 +867,6 @@ function GuideDrone({
         </group>
       </group>
 
-      <Html fullscreen pointerEvents="none" zIndexRange={[20, 0]}>
-        <ControlCenter
-          open={menuOpen}
-          settings={settings}
-          update={update}
-          onClose={() => setMenuOpen(false)}
-          onReset={() => setSettings(DEFAULTS)}
-        />
-      </Html>
     </>
   )
 }
